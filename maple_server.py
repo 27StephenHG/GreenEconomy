@@ -58,6 +58,9 @@ JEDA_DIALOG_DETIK = 20
 # Peringatan polusi muncul kalau polusi akan melewati ambang peringatan dalam sekian tick.
 BATAS_TICK_PERINGATAN = 30
 
+# Nama sumber daya yang dipakai Maple ke pemain (game memakai nama Inggris di kode).
+NAMA_SUMBER_DAYA = {"Money": "uang", "Material": "material", "Food": "makanan"}
+
 # Sumber daya dianggap menipis kalau tidak cukup lagi untuk membangun bangunan termurah yang sudah terbuka
 # (jalan, jembatan, dan bangunan hiasan lain tidak dihitung). Biaya termurah itu dikali angka ini.
 KELIPATAN_MENIPIS = 1
@@ -197,10 +200,15 @@ class Rencana(BaseModel):
 # |                 Pengetahuan Maple tentang game            |
 # |===========================================================|
 
+def indo(jenis):
+    """Money -> uang, Material -> material, Food -> makanan."""
+    return NAMA_SUMBER_DAYA.get(jenis, jenis)
+
+
 def _format_sumber_daya(daftar, tanda=False):
     if not daftar:
         return "tidak ada"
-    return ", ".join(f"{'+' if tanda and a > 0 else ''}{a} {t}" for t, a in daftar)
+    return ", ".join(f"{'+' if tanda and a > 0 else ''}{a} {indo(t)}" for t, a in daftar)
 
 
 def teks_data_game(bangunan, skill):
@@ -234,6 +242,9 @@ Aturan menjawab:
 - Semua yang kamu bicarakan adalah kota di dalam game ini, bukan dunia nyata.
 - Hanya sebut bangunan, sumber daya, skill, dan fitur yang ada di pengetahuan game di bawah.
   Jangan menyebut hal yang tidak ada di game, misalnya mobil listrik atau kebijakan pemerintah sungguhan.
+- Pakai bahasa Indonesia. Sebut sumber daya dengan "uang" (bukan Money), "material", "makanan" (bukan Food),
+  dan "listrik" (bukan energy). Istilah yang memang tertulis di game, seperti game over, skill, upgrade,
+  dan nama bangunan, boleh dipakai apa adanya.
 - Pemain sedang bermain dan tidak sempat menghitung. JANGAN menyebut angka, persen, atau detik.
   Pakai kata sederhana, misalnya "polusi makin tinggi" atau "uang hampir habis".
 - Langsung ke inti: apa yang sedang terjadi, lalu apa yang sebaiknya dilakukan.
@@ -383,12 +394,13 @@ class StokSumberDaya:
         terbuka = [b for b in sesi.bangunan.values() if b["unlock_level"] <= s.level]
         pemakai = [b["nama"] for b in terbuka if any(t == j and a > 0 for t, a in b["biaya"])]
         penghasil = [b["nama"] for b in terbuka if any(t == j and a > 0 for t, a in b["produksi"])]
-        teks = (f"{j} kota hampir habis. Pemasukan {j} {kondisi}. "
-                f"Bangunan yang butuh {j} untuk dibangun: {', '.join(pemakai) or '-'}. "
-                f"Bangunan yang menghasilkan {j}: {', '.join(penghasil) or '-'}.")
+        n = indo(j)
+        teks = (f"Persediaan {n} kota hampir habis. Pemasukan {n} {kondisi}. "
+                f"Bangunan yang butuh {n} untuk dibangun: {', '.join(pemakai) or '-'}. "
+                f"Bangunan yang menghasilkan {n}: {', '.join(penghasil) or '-'}.")
         if j == "Money" and any(b.id == "bank" for b in s.buildings):
             teks += " Gedung Bank sudah ada, jadi pinjaman bisa dipakai."
-        return teks + (f" Sarankan Wali Kota menahan dulu membangun bangunan yang memakai {j}, "
+        return teks + (f" Sarankan Wali Kota menahan dulu membangun bangunan yang memakai {n}, "
                        f"dan sebutkan apa yang sebaiknya dilakukan dulu.")
 
 
@@ -465,8 +477,8 @@ def ringkas_kondisi(sesi: Sesi, s: Status):
     return (
         "Kondisi kota sekarang (angka hanya untuk pemahamanmu, jangan disebut ke pemain):\n"
         f"- Level kota {s.level}, skill point {s.skill_points}, skill dimiliki: {skill}\n"
-        f"- Money {s.money} ({s.income_money:+d}/tick), Material {s.material} ({s.income_material:+d}/tick), "
-        f"Food {s.food} ({s.income_food:+d}/tick)\n"
+        f"- Uang {s.money} ({s.income_money:+d}/tick), material {s.material} ({s.income_material:+d}/tick), "
+        f"makanan {s.food} ({s.income_food:+d}/tick)\n"
         f"- Polusi {s.pollution:.0f}% (berubah {laju_polusi:+.1f}/tick), ambang peringatan {s.warning_threshold:.0f}%\n"
         f"- Listrik: produksi {s.energy_production:.0f}, kebutuhan {s.energy_demand:.0f}"
         f"{' (KURANG, pemakai listrik bekerja sebagian)' if s.energy_demand > s.energy_production + 0.01 else ''}, "
@@ -574,7 +586,7 @@ def fakta_risiko(sesi: Sesi, r: Rencana):
     food_setelah = s.income_food + pakai_food
     if pakai_food < 0 and food_setelah < 0 and s.food / -food_setelah <= BATAS_TICK_PERINGATAN:
         jenis.add("makanan")
-        fakta.append(f"{b} memakai makanan, jadi Food kota akan cepat habis kalau {b} dibangun.")
+        fakta.append(f"{b} memakai makanan, jadi makanan kota akan cepat habis kalau {b} dibangun.")
         penghasil = [x["nama"] for x in sesi.bangunan.values()
                      if x["unlock_level"] <= s.level and any(t == "Food" and a > 0 for t, a in x["produksi"])]
         if penghasil:
@@ -589,15 +601,15 @@ def fakta_risiko(sesi: Sesi, r: Rencana):
         sisa = punya - c.amount
         if c.type in BATAS_MENIPIS and 0 <= sisa < batas_menipis(sesi, c.type, s.level):
             jenis.add(c.type)
-            menipis.append(c.type)
+            menipis.append(indo(c.type))
     if menipis:
         daftar = " dan ".join(menipis)
-        fakta.append(f"Kalau {b} dibangun, {daftar} kota akan hampir habis.")
+        fakta.append(f"Kalau {b} dibangun, persediaan {daftar} kota akan hampir habis.")
         fakta.append(f"Saran: tahan dulu membangun {b} sampai {daftar} terkumpul lagi.")
     return fakta, jenis
 
 
-def jelaskan_bangunan(sesi: Sesi, r: Rencana, fakta):
+def jelaskan_bangunan(sesi: Sesi, r: Rencana):
     """Penjelasan sekali saja saat bangunan pertama kali dipilih di permainan ini."""
     nama = sesi.nama_bangunan(r.building_id)
     b = sesi.bangunan.get(r.building_id)
@@ -606,30 +618,24 @@ def jelaskan_bangunan(sesi: Sesi, r: Rencana, fakta):
         event += (f"\nData {nama}: biaya {_format_sumber_daya(b['biaya']) if b['biaya'] else 'gratis'}, "
                   f"produksi per tick {_format_sumber_daya(b['produksi'], tanda=True)}, "
                   f"polusi per tick {b['polusi']:+g}. {b['deskripsi']}")
-    if fakta:
-        event += "\nTapi kondisi kota sekarang berisiko:\n- " + "\n- ".join(fakta)
-    tugas = (f"Jelaskan {nama} dengan singkat supaya Wali Kota paham: gunanya untuk kota, apa yang dihasilkan "
-             "atau dipakai, dan dampaknya ke polusi atau listrik kalau ada. "
-             + ("Lalu ingatkan risikonya sekarang dan apa yang sebaiknya dilakukan dulu. " if fakta else "")
-             + "Untuk penjelasan ini boleh sampai 3 kalimat pendek.")
+    tugas = (f"Perkenalkan {nama} dengan singkat supaya Wali Kota paham: gunanya untuk kota, apa yang dihasilkan "
+             "atau dipakai, dan dampaknya ke polusi atau listrik kalau ada. Ini hanya perkenalan: jangan memberi "
+             "peringatan tentang kondisi kota sekarang. Untuk penjelasan ini boleh sampai 3 kalimat pendek.")
     try:
         return bicara(sesi, ringkas_kondisi(sesi, r.status), event, tugas, jenis="penjelasan")
     except Exception as e:
         print(f"[Maple] Gagal membuat penjelasan: {e}")
-        teks = f"{nama}: {b['deskripsi']}" if b and b["deskripsi"] else f"Ini {nama}, Wali Kota."
-        return " ".join([teks] + [f.replace("Saran: ", "Sebaiknya ") for f in fakta])
+        return f"Ini {nama}, Wali Kota. {b['deskripsi']}" if b and b["deskripsi"] else f"Ini {nama}, Wali Kota."
 
 
 def proses_rencana(sesi: Sesi, r: Rencana):
     """Return (daftar dialog, daftar jenis dialog). Keduanya kosong kalau Maple tidak perlu bicara."""
     fakta, jenis = fakta_risiko(sesi, r)
 
-    # Pertama kali bangunan ini dipilih di permainan ini: jelaskan dulu (sekali saja per jenis bangunan)
+    # Pertama kali bangunan ini dipilih di permainan ini: hanya perkenalan, tanpa peringatan apa pun.
+    # Peringatannya (kalau masih berisiko) baru muncul saat bangunan ini dipilih lagi.
     if r.minta_penjelasan:
-        if fakta:  # peringatannya sudah ikut disampaikan, jadi dihitung sebagai peringatan pertama
-            kunci = r.building_id + "|" + ",".join(sorted(jenis))
-            sesi.peringatan[kunci] = (time.time(), 1)
-        return [jelaskan_bangunan(sesi, r, fakta)], ["info"]
+        return [jelaskan_bangunan(sesi, r)], ["info"]
     if not fakta:
         # Aman: Maple diam, dan hitungan peringatan untuk bangunan ini diulang dari nol
         for kunci in [k for k in sesi.peringatan if k.startswith(r.building_id + "|")]:
