@@ -11,6 +11,9 @@ Server Maple untuk game Green Maple, versi online (Render).
 - Maple memberi peringatan saat pemain memilih bangunan yang berisiko, sebelum bangunan ditaruh.
   Peringatan yang sama dibatasi supaya tidak muncul terus.
 - Setiap permainan baru, Maple menjelaskan tiap jenis bangunan sekali saja saat pertama kali dipilih.
+  Unity yang mencatat bangunan mana yang sudah dijelaskan (field minta_penjelasan), jadi catatan itu
+  tidak hilang walaupun server restart, dan ikut tersimpan saat pemain melanjutkan permainan.
+- Setiap dialog dikirim bersama jenisnya ("info", "peringatan", "baik", "buruk") untuk label di kotak bicara.
 - Maple punya kepribadian sendiri dan gaya bicaranya diacak supaya tidak monoton.
 
 Menjalankan di Render (Start Command):
@@ -187,6 +190,7 @@ class Rencana(BaseModel):
     cost: List[SumberDaya] = []
     production: List[SumberDaya] = []
     pollution: float = 0
+    minta_penjelasan: bool = False   # True kalau bangunan ini belum pernah dijelaskan di permainan ini
 
 
 # |===========================================================|
@@ -423,7 +427,6 @@ class Sesi:
         self.riwayat = deque(maxlen=5)      # dialog Maple terakhir, supaya tidak mengulang pola
         self.gaya_terakhir = None
         self.peringatan = {}                 # kunci peringatan -> (waktu terakhir, jumlah muncul)
-        self.sudah_dijelaskan = set()        # bangunan yang sudah dijelaskan di permainan ini
 
     def nama_bangunan(self, id_bangunan):
         return self.bangunan.get(id_bangunan, {}).get("nama", id_bangunan)
@@ -493,12 +496,13 @@ def bicara(sesi: Sesi, kondisi, event, tugas, jenis="buruk"):
 
 
 def proses_status(sesi: Sesi, s: Status):
-    """Evaluasi semua FSM. Setiap FSM yang berganti state mendapat dialognya sendiri."""
+    """Evaluasi semua FSM. Setiap FSM yang berganti state mendapat dialognya sendiri.
+    Return (daftar dialog, daftar jenis dialog)."""
     daftar = [(sesi.ekonomi, s.money), (sesi.polusi, round(s.pollution, 1))]
     for j in sesi.stok:
         sesi.stok[j].batas = batas_menipis(sesi, j, s.level)
     daftar += [(sesi.stok[j], getattr(s, j.lower())) for j in sesi.stok]
-    dialog = []
+    dialog, jenis_dialog = [], []
     for fsm, nilai in daftar:
         lama = fsm.perbarui(nilai)
         if lama is None or lama == "Awal":
@@ -512,13 +516,16 @@ def proses_status(sesi: Sesi, s: Status):
         fsm.terakhir_bicara = sekarang
         baik = isinstance(fsm, KategoriKota) and fsm.kabar_baik(lama)
         try:
-            dialog.append(bicara(sesi, ringkas_kondisi(sesi, s), event,
-                                 "Tulis satu dialog Maple untuk event ini saja, dengan emosi yang sesuai "
-                                 "dan satu saran yang bisa langsung dilakukan di game.",
-                                 jenis="baik" if baik else "buruk"))
+            teks = bicara(sesi, ringkas_kondisi(sesi, s), event,
+                          "Tulis satu dialog Maple untuk event ini saja, dengan emosi yang sesuai "
+                          "dan satu saran yang bisa langsung dilakukan di game.",
+                          jenis="baik" if baik else "buruk")
+            if teks:
+                dialog.append(teks)
+                jenis_dialog.append("baik" if baik else "buruk")
         except Exception as e:
             print(f"[Maple] Gagal membuat dialog: {e}")
-    return dialog
+    return dialog, jenis_dialog
 
 
 def skill_lingkungan_berikutnya(sesi: Sesi, s: Status):
@@ -573,7 +580,8 @@ def fakta_risiko(sesi: Sesi, r: Rencana):
         if penghasil:
             fakta.append(f"Saran: bangun {' atau '.join(penghasil)} dulu supaya makanan cukup.")
 
-    # Risiko sumber daya menipis setelah membangun
+    # Risiko sumber daya menipis setelah membangun (digabung jadi satu kalimat)
+    menipis = []
     for c in r.cost:
         punya = getattr(s, c.type.lower(), None)
         if punya is None or c.amount <= 0:
@@ -581,8 +589,11 @@ def fakta_risiko(sesi: Sesi, r: Rencana):
         sisa = punya - c.amount
         if c.type in BATAS_MENIPIS and 0 <= sisa < batas_menipis(sesi, c.type, s.level):
             jenis.add(c.type)
-            fakta.append(f"Kalau {b} dibangun, {c.type} kota akan hampir habis.")
-            fakta.append(f"Saran: tahan dulu membangun {b}, tunggu {c.type} terkumpul.")
+            menipis.append(c.type)
+    if menipis:
+        daftar = " dan ".join(menipis)
+        fakta.append(f"Kalau {b} dibangun, {daftar} kota akan hampir habis.")
+        fakta.append(f"Saran: tahan dulu membangun {b} sampai {daftar} terkumpul lagi.")
     return fakta, jenis
 
 
@@ -610,27 +621,27 @@ def jelaskan_bangunan(sesi: Sesi, r: Rencana, fakta):
 
 
 def proses_rencana(sesi: Sesi, r: Rencana):
+    """Return (daftar dialog, daftar jenis dialog). Keduanya kosong kalau Maple tidak perlu bicara."""
     fakta, jenis = fakta_risiko(sesi, r)
 
     # Pertama kali bangunan ini dipilih di permainan ini: jelaskan dulu (sekali saja per jenis bangunan)
-    if r.building_id not in sesi.sudah_dijelaskan:
-        sesi.sudah_dijelaskan.add(r.building_id)
+    if r.minta_penjelasan:
         if fakta:  # peringatannya sudah ikut disampaikan, jadi dihitung sebagai peringatan pertama
             kunci = r.building_id + "|" + ",".join(sorted(jenis))
             sesi.peringatan[kunci] = (time.time(), 1)
-        return [jelaskan_bangunan(sesi, r, fakta)]
+        return [jelaskan_bangunan(sesi, r, fakta)], ["info"]
     if not fakta:
         # Aman: Maple diam, dan hitungan peringatan untuk bangunan ini diulang dari nol
         for kunci in [k for k in sesi.peringatan if k.startswith(r.building_id + "|")]:
             del sesi.peringatan[kunci]
-        return []
+        return [], []
 
     # Batasi peringatan yang sama supaya tidak muncul terus
     kunci = r.building_id + "|" + ",".join(sorted(jenis))
     terakhir, jumlah = sesi.peringatan.get(kunci, (0.0, 0))
     sekarang = time.time()
     if sekarang - terakhir < JEDA_PERINGATAN_SAMA_DETIK or jumlah >= MAKS_PERINGATAN_SAMA:
-        return []
+        return [], []
     sesi.peringatan[kunci] = (sekarang, jumlah + 1)
 
     b = sesi.nama_bangunan(r.building_id)
@@ -639,12 +650,13 @@ def proses_rencana(sesi: Sesi, r: Rencana):
     if jumlah > 0:
         event += f"\nIni sudah kali ke-{jumlah + 1} Wali Kota memilih {b} dalam kondisi yang sama."
     try:
-        return [bicara(sesi, ringkas_kondisi(sesi, r.status), event,
-                       f"Tulis peringatan Maple sebelum Wali Kota membangun {b}: apa masalahnya "
-                       "dan apa yang sebaiknya dilakukan dulu.")]
+        teks = bicara(sesi, ringkas_kondisi(sesi, r.status), event,
+                      f"Tulis peringatan Maple sebelum Wali Kota membangun {b}: apa masalahnya "
+                      "dan apa yang sebaiknya dilakukan dulu.")
     except Exception as e:
         print(f"[Maple] Gagal membuat peringatan: {e}")
-        return [" ".join(f.replace("Saran: ", "Sebaiknya ") for f in fakta)]
+        teks = " ".join(f.replace("Saran: ", "Sebaiknya ") for f in fakta)
+    return ([teks], ["peringatan"]) if teks else ([], [])
 
 
 # |===========================================================|
@@ -673,8 +685,9 @@ def terima_status(s: Status):
     """Dikirim Unity setiap tick. Balasan: satu dialog per FSM yang berganti state."""
     sesi = ambil_sesi(s.session_id)
     if sesi is None:
-        return {"dialog": [], "perlu_mulai": True}  # server baru restart, minta Unity kirim data lagi
-    return {"dialog": proses_status(sesi, s), "perlu_mulai": False}
+        return {"dialog": [], "jenis": [], "perlu_mulai": True}  # server baru restart, minta Unity kirim data lagi
+    dialog, jenis = proses_status(sesi, s)
+    return {"dialog": dialog, "jenis": jenis, "perlu_mulai": False}
 
 
 @app.post("/rencana")
@@ -682,8 +695,9 @@ def terima_rencana(r: Rencana):
     """Dikirim Unity saat pemain memilih bangunan. Balasan: peringatan, atau kosong kalau aman."""
     sesi = ambil_sesi(r.status.session_id)
     if sesi is None:
-        return {"dialog": [], "perlu_mulai": True}
-    return {"dialog": proses_rencana(sesi, r), "perlu_mulai": False}
+        return {"dialog": [], "jenis": [], "perlu_mulai": True}
+    dialog, jenis = proses_rencana(sesi, r)
+    return {"dialog": dialog, "jenis": jenis, "perlu_mulai": False}
 
 
 # |===========================================================|
@@ -716,9 +730,10 @@ def tes():
                     pollution=48, pollution_from_buildings=1.5, recovery=0.5, level=3, skill_points=1,
                     buildings=[Jumlah(id="house", jumlah=4), Jumlah(id="farm", jumlah=2)])
     print(terima_rencana(Rencana(status=status, building_id="factory", cost=sd(Money=120, Material=20),
-                                 production=sd(Money=15, Material=5, Food=-2), pollution=2.5)))
+                                 production=sd(Money=15, Material=5, Food=-2), pollution=2.5,
+                                 minta_penjelasan=True)))
 
-    print("\n=== Peringatan saat memilih Rumah (uang hampir habis) ===")
+    print("\n=== Peringatan saat memilih Rumah (uang hampir habis, sudah pernah dijelaskan) ===")
     status = Status(session_id="tes", money=120, material=60, food=40, income_money=5, level=1)
     print(terima_rencana(Rencana(status=status, building_id="house", cost=sd(Money=50, Material=10),
                                  production=sd(Money=5), pollution=0.2)))
