@@ -46,7 +46,7 @@ from transitions import Machine
 FOLDER_SERVER = os.path.dirname(os.path.abspath(__file__))
 FILE_PENGETAHUAN = os.path.join(FOLDER_SERVER, "pengetahuan_game.md")
 
-VERSI_SERVER = "2026-12-23"
+VERSI_SERVER = "2026-12-23c"
 
 MODEL = os.getenv("MAPLE_MODEL", "gemini-3.5-flash-lite")
 API_KEY = os.getenv("GEMINI_API_KEY")
@@ -71,6 +71,11 @@ NAMA_SUMBER_DAYA = {"Money": "uang", "Material": "material", "Food": "makanan"}
 KELIPATAN_MENIPIS = 1
 # Dipakai hanya kalau tidak ada bangunan terbuka yang memakai sumber daya itu.
 BATAS_MENIPIS = {"Money": 100, "Material": 20, "Food": 20}
+
+# Masa tenang di awal permainan (detik waktu game; berhenti saat game dijeda).
+# Selama masa ini Maple tidak memperingatkan soal uang, material, dan makanan, karena miskin di awal itu wajar.
+# Peringatan polusi tetap jalan, karena bisa membuat game over.
+MASA_TENANG_DETIK = 5 * 60
 
 # Batas peringatan yang sama (bangunan sama + masalah sama) supaya tidak muncul terus:
 # - tidak muncul lagi sebelum lewat sekian detik
@@ -189,6 +194,12 @@ class Status(BaseModel):
     environment_score: float = 0
     buildings: List[Jumlah] = []
     skills: List[str] = []
+
+
+class Sapaan(BaseModel):
+    """Dikirim sekali setiap scene game dimuat, setelah tersambung ke server."""
+    status: Status
+    lanjutan: bool = False   # False = Permainan Baru, True = Lanjutkan
 
 
 class Rencana(BaseModel):
@@ -528,6 +539,11 @@ def bicara(sesi: Sesi, kondisi, event, tugas, jenis="buruk"):
     return teks
 
 
+def masa_tenang(s: Status):
+    """True selama 5 menit pertama permainan (dihitung dari tick, jadi jeda tidak ikut terhitung)."""
+    return s.tick * s.seconds_per_tick < MASA_TENANG_DETIK
+
+
 def proses_status(sesi: Sesi, s: Status):
     """Evaluasi semua FSM. Setiap FSM yang berganti state mendapat dialognya sendiri.
     Return (daftar dialog, daftar jenis dialog)."""
@@ -540,6 +556,8 @@ def proses_status(sesi: Sesi, s: Status):
         lama = fsm.perbarui(nilai)
         if lama is None or lama == "Awal":
             continue  # tidak ada perubahan, atau nilai pertama saat game baru mulai
+        if isinstance(fsm, StokSumberDaya) and masa_tenang(s):
+            continue  # awal permainan: sumber daya menipis itu wajar, Maple diam
         event = fsm.buat_event(lama, s, sesi)
         if event is None:
             continue
@@ -602,6 +620,10 @@ def fakta_risiko(sesi: Sesi, r: Rencana):
             if sk:
                 fakta.append(f"Saran: pelajari skill {sk['nama']} untuk mengurangi polusi bangunan.")
 
+    # Awal permainan: tidak ada peringatan sumber daya (makanan, uang, material)
+    if masa_tenang(s):
+        return fakta, jenis
+
     # Risiko makanan
     pakai_food = sum(p.amount for p in r.production if p.type == "Food")
     food_setelah = s.income_food + pakai_food
@@ -647,6 +669,67 @@ def jelaskan_bangunan(sesi: Sesi, r: Rencana):
     except Exception as e:
         print(f"[Maple] Gagal membuat penjelasan: {e}")
         return f"Ini {nama}, Wali Kota. {b['deskripsi']}" if b and b["deskripsi"] else f"Ini {nama}, Wali Kota."
+
+
+# Isi layar game (dari tampilan v0.4.0). Ubah kalau letak HUD berubah.
+INFO_LAYAR = """
+- Bar paling atas, dari kiri ke kanan: Money (uang kota, angka kecil di bawahnya adalah pemasukan),
+  Material (bahan untuk membangun, didapat dari menebang pohon dan memecah batu),
+  Food (makanan warga), Listrik (produksi dibanding kebutuhan), dan Polusi (kotornya udara kota).
+- Pojok kanan atas: Level kota dan bar EXP. Naik level membuka bangunan baru dan memperluas lahan.
+  Tombol MENU ada di bawahnya.
+- Pojok kiri atas: Rating Kota, berisi nilai Ekonomi dan Lingkungan.
+- Bagian bawah: menu bangunan dengan tab HUNIAN, PRODUKSI, LINGKUNGAN, LAYANAN, dan ENERGI.
+  Pilih bangunan, lalu klik petak di peta untuk membangun. Tombol Tab membuka atau menutup menu.
+- Polusi jangan sampai penuh, karena kota langsung game over.
+""".strip()
+
+
+def sapaan_cadangan(lanjutan):
+    if lanjutan:
+        return ["Selamat datang kembali, Wali Kota! Aku Maple, asistenmu. Ayo lanjutkan membangun kota.",
+                "Ingat ya: Money itu uang, Material untuk membangun, Food untuk makanan warga, "
+                "dan Polusi jangan sampai penuh."]
+    return ["Halo, Wali Kota! Aku Maple, asisten yang akan membantumu membangun kota.",
+            "Lihat bar atas: Money itu uang kota, Material untuk membangun, dan Food itu makanan warga.",
+            "Listrik dibutuhkan beberapa bangunan. Polusi itu kotornya udara, jangan sampai penuh atau kota game over.",
+            "Pilih bangunan di menu bawah, lalu klik petak di peta. Naikkan Level di kanan atas untuk membuka bangunan baru."]
+
+
+def proses_sapaan(sesi: Sesi, r: Sapaan):
+    """Sapaan pembuka: perkenalan diri dan penjelasan layar. Return (daftar dialog, daftar jenis)."""
+    if r.lanjutan:
+        jumlah = 3
+        event = ("Wali Kota baru saja melanjutkan permainan yang tersimpan. Isi layar game:\n" + INFO_LAYAR)
+        tugas = ("Tulis tepat 3 dialog Maple, masing-masing di baris sendiri, tanpa nomor atau tanda di depannya:\n"
+                 "1. Ucapkan selamat datang kembali dan sebut namamu Maple, asisten Wali Kota.\n"
+                 "2. Ingatkan singkat arti Money, Material, Food, Listrik, dan Polusi di bar atas.\n"
+                 "3. Sampaikan kondisi kota sekarang dan satu hal yang sebaiknya dilakukan dulu.\n"
+                 "Bahasanya sangat mudah, seolah untuk orang yang belum pernah main game. "
+                 "Saat menunjuk sesuatu di layar, sebut labelnya persis seperti di layar (misalnya Money), "
+                 "lalu jelaskan artinya. Tiap dialog maksimal 2 kalimat pendek.")
+    else:
+        jumlah = 4
+        event = ("Wali Kota baru memulai Permainan Baru dan belum tahu apa-apa tentang game ini. Isi layar game:\n"
+                 + INFO_LAYAR)
+        tugas = ("Tulis tepat 4 dialog Maple, masing-masing di baris sendiri, tanpa nomor atau tanda di depannya:\n"
+                 "1. Sapa Wali Kota dan perkenalkan dirimu: Maple, asisten Wali Kota.\n"
+                 "2. Jelaskan Money, Material, dan Food di bar atas.\n"
+                 "3. Jelaskan Listrik dan Polusi, dan bahwa Polusi penuh berarti game over.\n"
+                 "4. Jelaskan cara membangun lewat menu bawah dan arti Level di kanan atas.\n"
+                 "Bahasanya sangat mudah, seolah untuk orang yang belum pernah main game. "
+                 "Saat menunjuk sesuatu di layar, sebut labelnya persis seperti di layar (misalnya Money), "
+                 "lalu jelaskan artinya. Tiap dialog maksimal 2 kalimat pendek.")
+    try:
+        teks = bicara(sesi, ringkas_kondisi(sesi, r.status), event, tugas, jenis="penjelasan")
+        baris = [b.strip().lstrip("-•*0123456789. ").strip() for b in teks.splitlines()]
+        baris = [b for b in baris if b][:jumlah]
+        if len(baris) < 2:
+            raise ValueError("sapaan terlalu pendek")
+    except Exception as e:
+        print(f"[Maple] Gagal membuat sapaan: {e}")
+        baris = sapaan_cadangan(r.lanjutan)
+    return baris, ["info"] * len(baris)
 
 
 def proses_rencana(sesi: Sesi, r: Rencana):
@@ -727,6 +810,16 @@ def terima_status(s: Status):
     if sesi is None:
         return {"dialog": [], "jenis": [], "perlu_mulai": True}  # server baru restart, minta Unity kirim data lagi
     dialog, jenis = proses_status(sesi, s)
+    return {"dialog": dialog, "jenis": jenis, "perlu_mulai": False}
+
+
+@app.post("/sapa")
+def terima_sapaan(r: Sapaan):
+    """Dikirim Unity sekali setelah tersambung: sapaan Permainan Baru atau selamat datang kembali."""
+    sesi = ambil_sesi(r.status.session_id)
+    if sesi is None:
+        return {"dialog": [], "jenis": [], "perlu_mulai": True}
+    dialog, jenis = proses_sapaan(sesi, r)
     return {"dialog": dialog, "jenis": jenis, "perlu_mulai": False}
 
 
