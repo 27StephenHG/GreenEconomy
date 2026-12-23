@@ -46,7 +46,7 @@ from transitions import Machine
 FOLDER_SERVER = os.path.dirname(os.path.abspath(__file__))
 FILE_PENGETAHUAN = os.path.join(FOLDER_SERVER, "pengetahuan_game.md")
 
-VERSI_SERVER = "2026-12-23c"
+VERSI_SERVER = "2026-12-23d"
 
 MODEL = os.getenv("MAPLE_MODEL", "gemini-3.5-flash-lite")
 API_KEY = os.getenv("GEMINI_API_KEY")
@@ -673,27 +673,37 @@ def jelaskan_bangunan(sesi: Sesi, r: Rencana):
 
 # Isi layar game (dari tampilan v0.4.0). Ubah kalau letak HUD berubah.
 INFO_LAYAR = """
-- Bar paling atas, dari kiri ke kanan: Money (uang kota, angka kecil di bawahnya adalah pemasukan),
-  Material (bahan untuk membangun, didapat dari menebang pohon dan memecah batu),
-  Food (makanan warga), Listrik (produksi dibanding kebutuhan), dan Polusi (kotornya udara kota).
-- Pojok kanan atas: Level kota dan bar EXP. Naik level membuka bangunan baru dan memperluas lahan.
-  Tombol MENU ada di bawahnya.
-- Pojok kiri atas: Rating Kota, berisi nilai Ekonomi dan Lingkungan.
-- Bagian bawah: menu bangunan dengan tab HUNIAN, PRODUKSI, LINGKUNGAN, LAYANAN, dan ENERGI.
-  Pilih bangunan, lalu klik petak di peta untuk membangun. Tombol Tab membuka atau menutup menu.
-- Polusi jangan sampai penuh, karena kota langsung game over.
+Letak di layar:
+- Bar paling atas, dari kiri ke kanan: Money, Material, Food, Listrik, dan Polusi.
+- Pojok kanan atas: Level kota dan bar EXP, dengan tombol MENU di bawahnya.
+- Pojok kiri atas: Rating Kota (nilai Ekonomi dan Lingkungan).
+- Bagian bawah: menu bangunan (tab HUNIAN, PRODUKSI, LINGKUNGAN, LAYANAN, ENERGI). Tombol Tab membuka atau menutupnya.
+
+Cara kerjanya di game:
+- Money: dipakai untuk membangun, upgrade, dan menebang pohon. Bertambah sendiri dari Rumah dan bangunan produksi.
+  Angka kecil di bawahnya adalah pemasukan rutin. Kalau pemasukan minus dan uang habis, kota bisa bangkrut.
+- Material: dipakai untuk membangun. Didapat dari menebang pohon dan memecah batu di peta, dan nanti dari Pabrik.
+- Food: makanan warga, dihasilkan Pertanian, Peternakan, dan Perikanan. Pabrik dan Market memakainya.
+  Kalau Food habis, nilai Ekonomi turun.
+- Listrik: dihasilkan PLTU, Kincir Angin, dan Panel Surya. Pabrik, Daur Ulang, Market, dan Perikanan butuh listrik.
+  Kalau listrik kurang, bangunan itu hanya bekerja sebagian.
+- Polusi: naik karena bangunan seperti Pabrik dan PLTU, turun karena Taman dan bangunan hijau.
+  Kalau Polusi penuh, kota langsung game over.
+- Level: naik dari EXP yang didapat saat membangun. Naik level membuka bangunan baru dan memperluas lahan.
+- Membangun: pilih bangunan di menu bawah, lalu klik petak kosong di peta. Petak berpohon atau berbatu harus dibersihkan dulu.
 """.strip()
 
 
 def sapaan_cadangan(lanjutan):
     if lanjutan:
         return ["Selamat datang kembali, Wali Kota! Aku Maple, asistenmu. Ayo lanjutkan membangun kota.",
-                "Ingat ya: Money itu uang, Material untuk membangun, Food untuk makanan warga, "
+                "Ingat, Money dan Material dipakai untuk membangun, Food dibutuhkan Pabrik dan Market, "
                 "dan Polusi jangan sampai penuh."]
     return ["Halo, Wali Kota! Aku Maple, asisten yang akan membantumu membangun kota.",
-            "Lihat bar atas: Money itu uang kota, Material untuk membangun, dan Food itu makanan warga.",
-            "Listrik dibutuhkan beberapa bangunan. Polusi itu kotornya udara, jangan sampai penuh atau kota game over.",
-            "Pilih bangunan di menu bawah, lalu klik petak di peta. Naikkan Level di kanan atas untuk membuka bangunan baru."]
+            "Money dipakai untuk membangun dan bertambah sendiri dari Rumah. Material didapat dari menebang pohon dan memecah batu.",
+            "Food dihasilkan Pertanian dan dipakai Pabrik. Listrik dari pembangkit dibutuhkan bangunan seperti Pabrik dan Market.",
+            "Polusi naik karena Pabrik dan turun karena Taman. Kalau Polusi penuh, kota langsung game over.",
+            "Pilih bangunan di menu bawah, lalu klik petak kosong. Makin sering membangun, Level naik dan bangunan baru terbuka."]
 
 
 def proses_sapaan(sesi: Sesi, r: Sapaan):
@@ -703,23 +713,26 @@ def proses_sapaan(sesi: Sesi, r: Sapaan):
         event = ("Wali Kota baru saja melanjutkan permainan yang tersimpan. Isi layar game:\n" + INFO_LAYAR)
         tugas = ("Tulis tepat 3 dialog Maple, masing-masing di baris sendiri, tanpa nomor atau tanda di depannya:\n"
                  "1. Ucapkan selamat datang kembali dan sebut namamu Maple, asisten Wali Kota.\n"
-                 "2. Ingatkan singkat arti Money, Material, Food, Listrik, dan Polusi di bar atas.\n"
+                 "2. Ingatkan singkat cara kerja Money, Material, Food, Listrik, dan Polusi di bar atas.\n"
                  "3. Sampaikan kondisi kota sekarang dan satu hal yang sebaiknya dilakukan dulu.\n"
                  "Bahasanya sangat mudah, seolah untuk orang yang belum pernah main game. "
                  "Saat menunjuk sesuatu di layar, sebut labelnya persis seperti di layar (misalnya Money), "
                  "lalu jelaskan artinya. Tiap dialog maksimal 2 kalimat pendek.")
     else:
-        jumlah = 4
+        jumlah = 5
         event = ("Wali Kota baru memulai Permainan Baru dan belum tahu apa-apa tentang game ini. Isi layar game:\n"
                  + INFO_LAYAR)
-        tugas = ("Tulis tepat 4 dialog Maple, masing-masing di baris sendiri, tanpa nomor atau tanda di depannya:\n"
+        tugas = ("Tulis tepat 5 dialog Maple, masing-masing di baris sendiri, tanpa nomor atau tanda di depannya:\n"
                  "1. Sapa Wali Kota dan perkenalkan dirimu: Maple, asisten Wali Kota.\n"
-                 "2. Jelaskan Money, Material, dan Food di bar atas.\n"
-                 "3. Jelaskan Listrik dan Polusi, dan bahwa Polusi penuh berarti game over.\n"
-                 "4. Jelaskan cara membangun lewat menu bawah dan arti Level di kanan atas.\n"
+                 "2. Money dan Material: dipakai untuk apa dan didapat dari mana.\n"
+                 "3. Food dan Listrik: dihasilkan apa dan dipakai bangunan apa.\n"
+                 "4. Polusi: apa yang menaikkan dan menurunkannya, dan bahwa Polusi penuh berarti game over.\n"
+                 "5. Cara membangun lewat menu bawah dan bagaimana Level membuka bangunan baru.\n"
                  "Bahasanya sangat mudah, seolah untuk orang yang belum pernah main game. "
                  "Saat menunjuk sesuatu di layar, sebut labelnya persis seperti di layar (misalnya Money), "
                  "lalu jelaskan artinya. Tiap dialog maksimal 2 kalimat pendek.")
+    tugas += ("\nJANGAN menjelaskan arti kata yang sudah jelas (misalnya \"Money itu uang\"). "
+              "Jelaskan fungsinya di game: didapat dari mana, dipakai untuk apa, dan apa akibatnya kalau habis atau penuh.")
     try:
         teks = bicara(sesi, ringkas_kondisi(sesi, r.status), event, tugas, jenis="penjelasan")
         baris = [b.strip().lstrip("-•*0123456789. ").strip() for b in teks.splitlines()]
