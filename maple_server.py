@@ -46,11 +46,16 @@ from transitions import Machine
 FOLDER_SERVER = os.path.dirname(os.path.abspath(__file__))
 FILE_PENGETAHUAN = os.path.join(FOLDER_SERVER, "pengetahuan_game.md")
 
+VERSI_SERVER = "2026-12-23"
+
 MODEL = os.getenv("MAPLE_MODEL", "gemini-3.5-flash-lite")
 API_KEY = os.getenv("GEMINI_API_KEY")
 
 # Batas waktu menunggu Gemini (detik). Harus lebih kecil dari timeout di MapleClient.cs.
-TIMEOUT_GEMINI_DETIK = 25
+TIMEOUT_GEMINI_DETIK = 20
+
+# Kalau Gemini sedang penuh (503) atau kena batas (429), coba lagi sekali setelah jeda ini (detik).
+JEDA_COBA_ULANG_DETIK = 2
 
 # Jeda minimal antar dialog untuk FSM yang sama (detik).
 JEDA_DIALOG_DETIK = 20
@@ -247,6 +252,7 @@ Aturan menjawab:
   dan nama bangunan, boleh dipakai apa adanya.
 - Pemain sedang bermain dan tidak sempat menghitung. JANGAN menyebut angka, persen, atau detik.
   Pakai kata sederhana, misalnya "polusi makin tinggi" atau "uang hampir habis".
+- Bahasa simpel, jelas, dan padat. Pakai kata sehari-hari, kalimat pendek, tanpa kata puitis atau berbelit.
 - Langsung ke inti: apa yang sedang terjadi, lalu apa yang sebaiknya dilakukan.
 - Bahas hanya event yang diminta.
 - Bahasa Indonesia, sopan dan ramah. Panggil pemain "Wali Kota".
@@ -266,8 +272,10 @@ Aturan menjawab:
 _client = None
 
 
-def tanya_gemini(system_instruction, prompt):
+def _panggil_gemini(system_instruction, prompt):
     global _client
+    if not API_KEY:
+        raise RuntimeError("GEMINI_API_KEY belum diisi di Environment Render")
     if _client is None:
         _client = genai.Client(api_key=API_KEY,
                                http_options=types.HttpOptions(timeout=TIMEOUT_GEMINI_DETIK * 1000))
@@ -277,6 +285,19 @@ def tanya_gemini(system_instruction, prompt):
         config.thinking_config = types.ThinkingConfig(thinking_level="low")
     response = _client.models.generate_content(model=MODEL, contents=prompt, config=config)
     return (response.text or "").strip()
+
+
+def tanya_gemini(system_instruction, prompt):
+    """Panggil Gemini. Kalau sedang penuh atau kena batas, coba lagi sekali sebelum menyerah."""
+    try:
+        return _panggil_gemini(system_instruction, prompt)
+    except Exception as e:
+        pesan = str(e)
+        if not any(k in pesan for k in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "timed out")):
+            raise
+        print(f"[Maple] Gemini sibuk, coba lagi: {pesan[:120]}")
+        time.sleep(JEDA_COBA_ULANG_DETIK)
+        return _panggil_gemini(system_instruction, prompt)
 
 
 # |===========================================================|
@@ -676,6 +697,19 @@ app = FastAPI()
 def health():
     """Dipakai Unity untuk membangunkan server Render yang sedang tidur."""
     return {"status": "ok"}
+
+
+@app.get("/cek")
+def cek():
+    """Buka di browser untuk melihat apakah server dan Gemini siap. Memakai satu panggilan Gemini."""
+    hasil = {"versi_server": VERSI_SERVER, "model": MODEL, "api_key_terisi": bool(API_KEY),
+             "sesi_aktif": len(SESI)}
+    try:
+        teks = _panggil_gemini("Jawab sangat singkat dalam bahasa Indonesia.", "Sapa Wali Kota dalam satu kalimat.")
+        hasil["tes_gemini"] = "BERHASIL: " + teks
+    except Exception as e:
+        hasil["tes_gemini"] = "GAGAL: " + str(e)[:300]
+    return hasil
 
 
 @app.post("/mulai")
